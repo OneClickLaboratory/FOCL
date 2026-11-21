@@ -31,8 +31,30 @@ var dialog: CanvasLayer
 var cur_bet := 10
 var spins := 0
 var best_win := 0
+var chips_bal := 0
+var chips_label: Label
 var stations: Array = []
 var board: Label3D
+
+
+func _ready() -> void:
+	super()
+	chips_label = Label.new()
+	chips_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	chips_label.offset_top = 10
+	chips_label.offset_left = 16
+	chips_label.offset_right = -16
+	chips_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	chips_label.add_theme_font_size_override("font_size", 22)
+	chips_label.add_theme_color_override("font_color", Color(0.8, 0.6, 0.95))
+	chips_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	chips_label.add_theme_constant_override("outline_size", 6)
+	hud.add_child(chips_label)
+	_refresh_chips()
+
+
+func _refresh_chips() -> void:
+	chips_label.text = "🎰 Фишки: %d" % chips_bal
 
 var roulette_wheel: Node3D
 var roulette_bet := "red"
@@ -90,8 +112,10 @@ func on_item_purchased(item: Dictionary) -> void:
 func _on_item_used(id: String) -> void:
 	match id:
 		"chips":
-			Game.add_focls(50)
-			show_toast("+50 Focls")
+			chips_bal += 50
+			Game.set_place_data("casino_chips", chips_bal)
+			_refresh_chips()
+			show_toast("+50 фишек")
 		"drink":
 			player.heal(30.0)
 			show_toast("+30 HP")
@@ -102,6 +126,10 @@ func _build_world() -> void:
 	spawn_point = Vector3(0, 1.5, 20)
 	spins = int(Game.get_place_data("spins", 0))
 	best_win = int(Game.get_place_data("biggest_win", 0))
+	chips_bal = int(Game.get_place_data("casino_chips", 0))
+	if chips_bal <= 0:
+		chips_bal = 100  # приветственный бонус новым игрокам
+		Game.set_place_data("casino_chips", chips_bal)
 
 	Game.define_item({"id": "chips", "name": "Стопка фишек", "desc": "Используй (V): +50 Focls.", "color": Color(1.0, 0.82, 0.25)})
 	Game.define_item({"id": "drink", "name": "Коктейль «Фортуна»", "desc": "Используй (V): +30 HP.", "color": Color(0.95, 0.4, 0.6)})
@@ -651,8 +679,8 @@ func _bet_row(box: VBoxContainer) -> void:
 	for b in BETS:
 		var btn := Button.new()
 		btn.text = str(b)
-		btn.custom_minimum_size = Vector2(74, 40)
-		btn.disabled = Game.focls < int(b)
+		btn.custom_minimum_size = Vector2(72, 40)
+		btn.disabled = chips_bal < int(b)
 		btn.pressed.connect(_set_bet.bind(int(b)))
 		UITheme.dark_button(btn)
 		row.add_child(btn)
@@ -692,9 +720,9 @@ func _set_roulette_bet(c: String) -> void:
 
 
 func _roulette_spin() -> void:
-	if roulette_busy or cur_bet > Game.focls:
+	if roulette_busy or chips_bal < cur_bet:
 		return
-	Game.add_focls(-cur_bet)
+	chips_bal -= cur_bet
 	roulette_busy = true
 	var idx := randi() % ROULETTE_SECTORS.size()
 	var res := roulette_result
@@ -733,9 +761,9 @@ func _open_fortune() -> void:
 
 
 func _fortune_spin() -> void:
-	if fortune_busy or cur_bet > Game.focls:
+	if fortune_busy or chips_bal < cur_bet:
 		return
-	Game.add_focls(-cur_bet)
+	chips_bal -= cur_bet
 	fortune_busy = true
 	var idx := randi() % FORTUNE_MULTS.size()
 	var res := fortune_result
@@ -795,9 +823,9 @@ func _pick_sym() -> String:
 
 
 func _slots_spin() -> void:
-	if slots_busy or cur_bet > Game.focls:
+	if slots_busy or chips_bal < cur_bet:
 		return
-	Game.add_focls(-cur_bet)
+	chips_bal -= cur_bet
 	slots_busy = true
 	var reels: Array = slots_reels.duplicate()
 	var res := slots_result
@@ -871,9 +899,9 @@ func _set_dice(v: int) -> void:
 
 
 func _dice_roll() -> void:
-	if dice_busy or cur_bet > Game.focls:
+	if dice_busy or chips_bal < cur_bet:
 		return
-	Game.add_focls(-cur_bet)
+	chips_bal -= cur_bet
 	dice_busy = true
 	var l1 := dice_l1
 	var l2 := dice_l2
@@ -905,8 +933,8 @@ func _dice_roll() -> void:
 # ---------- результат и рекорды ----------
 func _game_result(label, payout: int, extra: String) -> void:
 	var net := payout - cur_bet
-	if payout > 0:
-		Game.add_focls(payout)
+	chips_bal += payout
+	Game.set_place_data("casino_chips", chips_bal)
 	spins += 1
 	Game.set_place_data("spins", spins)
 	if net > best_win:
@@ -915,9 +943,10 @@ func _game_result(label, payout: int, extra: String) -> void:
 		show_toast("Новый рекорд выигрыша!")
 	if is_instance_valid(board):
 		board.text = _board_text()
-	var txt := "-%d Focls" % cur_bet
+	_refresh_chips()
+	var txt := "-%d фишек" % cur_bet
 	if net > 0:
-		txt = "Выигрыш +%d Focls!" % net
+		txt = "Выигрыш +%d фишек!" % net
 	elif payout == cur_bet:
 		txt = "Возврат ставки"
 	if is_instance_valid(label):

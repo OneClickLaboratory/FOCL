@@ -92,12 +92,22 @@ var zombie_list: Array = []
 var drones: Array = []
 var crystal_nodes: Array = []
 
-# стрельба
+# стрельба + вид от первого лица (вьюмодель, отдача, блум)
+const VM_OFFSET := Vector3(0.26, -0.24, -0.52)
+
 var cur_weapon := "wpn_pistol"
 var ammo := 12
 var shoot_cd := 0.0
 var reload_t := 0.0
 var hand_box: MeshInstance3D
+var vm_root: Node3D
+var vm_sway := Vector2.ZERO
+var prev_yaw := 0.0
+var prev_pitch := 0.0
+var recoil := Vector2.ZERO
+var bloom := 0.0
+var flash_light: OmniLight3D
+var cross_l: Label
 
 # катсцены и эффекты
 var cutscene_active := false
@@ -138,7 +148,7 @@ func shop_items() -> Array:
 		})
 	items.append({"id": "up_armor", "name": "Бронежилет", "price": 120, "desc": "+50 к максимуму здоровья (навсегда).", "color": Color(0.3, 0.62, 0.9)})
 	items.append({"id": "up_regen", "name": "Регенерация", "price": 220, "desc": "+2 HP в секунду (навсегда).", "color": Color(0.3, 0.8, 0.4)})
-	items.append({"id": "up_x2", "name": "Двойные Focls", "price": 300, "desc": "Двойная награда Focls за зомби.", "color": Color(1.0, 0.82, 0.25)})
+	items.append({"id": "up_x2", "name": "Пасс: Двойные черепки", "price": 300, "desc": "Двойные черепки за зомби (навсегда).", "color": Color(0.75, 0.5, 0.85)})
 	items.append({"id": "pass_damage", "name": "Пасс: Урон +25%", "price": 400, "desc": "Весь урон оружия увеличен на 25%.", "color": Color(0.85, 0.3, 0.25)})
 	items.append({"id": "pass_reload", "name": "Пасс: Быстрые руки", "price": 350, "desc": "Перезарядка на 30% быстрее.", "color": Color(0.3, 0.7, 0.7)})
 	items.append({"id": "pass_skulls", "name": "Пасс: Черепный магнат", "price": 300, "desc": "+50% черепков со всех источников.", "color": Color(0.75, 0.5, 0.85)})
@@ -164,7 +174,7 @@ func on_item_purchased(item: Dictionary) -> void:
 # ---------- запуск плейса ----------
 func _hint_text() -> String:
 	var t := super()
-	t += "   Shift - камера   Q - рывок"
+	t += "   Shift - камера   Q - рывок   ЛКМ - стрелять   1-4 - оружие   R - перезарядка"
 	if build_enabled:
 		t += "   C - постройка"
 	return t
@@ -176,6 +186,7 @@ func _on_player_spawned() -> void:
 	player.dash_enabled = true
 	player.inventory_enabled = true
 	player.item_used.connect(_on_item_used)
+	player.force_first_person = true   # шутер только от первого лица
 	_apply_run_mods()
 
 
@@ -559,6 +570,8 @@ func _skull_mult() -> float:
 	var m := 1.0
 	if Game.has_item("pass_skulls"):
 		m *= 1.5
+	if Game.has_item("up_x2"):
+		m *= 2.0
 	if blood_moon:
 		m *= 2.0
 	m *= combo_mult()
@@ -611,6 +624,7 @@ func _process(delta: float) -> void:
 			combo_n = 0
 			hud_refresh()
 	_tick_weapons(delta)
+	_update_viewmodel(delta)
 	if not Game.is_ui_blocked():
 		_tick_waves(delta)
 	_tick_buildings(delta)
@@ -664,11 +678,9 @@ func _start_wave() -> void:
 
 
 func _wave_cleared() -> void:
-	var bonus := (10 + 5 * wave) * (2 if Game.has_item("up_x2") else 1)
-	Game.add_focls(bonus)
 	player.heal(25.0)
-	show_toast("Волна %d пройдена! +%d Focls" % [wave, bonus])
-	_add_skulls(5 + wave, player.global_position + Vector3(0, 2, 0))
+	_add_skulls(10 + 2 * wave, player.global_position + Vector3(0, 2, 0))
+	show_toast("Волна %d пройдена!" % wave)
 	blood_moon = false
 	env.fog_enabled = false
 	state = State.INTERMISSION
@@ -715,9 +727,6 @@ func _on_zombie_killed(z) -> void:
 	kills += 1
 	combo_n += 1
 	combo_t = COMBO_TIME
-	var reward: int = z.reward * (2 if Game.has_item("up_x2") else 1)
-	Game.add_focls(reward)
-	_float_text(z.global_position + Vector3(0, 2.1, 0), "+%d" % reward, Color(1.0, 0.82, 0.25))
 	_add_skulls(z.skull_reward, z.global_position + Vector3(0, 1.4, 0))
 	_burst(z.global_position + Vector3(0, 1, 0), Color(0.6, 0.08, 0.08), 14, 4.5)
 	if randf() < MEDKIT_CHANCE and not z.is_boss:
@@ -748,7 +757,8 @@ func _tick_weapons(delta: float) -> void:
 			ammo = int(_weapon()["mag"])
 		return
 	if state != State.OVER and not player.dead and not Game.is_ui_blocked() \
-			and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not build_open:
+			and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not build_open \
+			and not player.hammer_active:
 		_try_shoot()
 
 
@@ -761,13 +771,21 @@ func _try_shoot() -> void:
 		return
 	shoot_cd = float(w["rate"])
 	ammo -= 1
+	# отдача: подброс прицела и увод в сторону
+	recoil.x = 0.05 + float(w["pellets"]) * 0.012
+	recoil.y = 0.09 + randf() * 0.06
+	bloom = minf(bloom + 0.02 * float(w["pellets"]) + 0.012, 0.12)
+	player.pitch += 0.012 + randf() * 0.008
+	player.yaw += randf_range(-0.007, 0.007)
+	_muzzle_flash()
 	var cam: Camera3D = player.camera
 	var from := cam.global_position
 	var space := cam.get_world_3d().direct_space_state
 	for i in int(w["pellets"]):
 		var dir := -cam.global_basis.z
-		if float(w["spread"]) > 0.0:
-			dir = (dir + Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * float(w["spread"])).normalized()
+		var spread := float(w["spread"]) + bloom
+		if spread > 0.0:
+			dir = (dir + Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * spread).normalized()
 		var end := from + dir * float(w["range"])
 		var q := PhysicsRayQueryParameters3D.create(from, end)
 		q.exclude = [player.get_rid()]
@@ -784,7 +802,7 @@ func _try_shoot() -> void:
 				col.mine_hit()
 			elif col is Structure:
 				pass  # свои постройки не страдают от твоих пуль
-		_tracer(player.global_position + Vector3(0, 1.4, 0), end)
+		_tracer(player.camera.to_global(Vector3(0.26, -0.22, -0.9)), end)
 	if ammo <= 0:
 		_start_reload()
 
@@ -840,7 +858,97 @@ func _equip(id: String) -> void:
 	reload_t = 0.0
 	if hand_box:
 		hand_box.queue_free()
-	hand_box = add_visual_box(player.right_arm, Vector3(0.16, 0.18, 0.8), Vector3(0, -0.75, -0.2), _weapon()["hand"])
+		hand_box = null
+	_build_vm()
+
+
+# ----- вьюмодель от первого лица: оружие с обвесами, отдача, sway -----
+func _vm_box(parent: Node3D, size: Vector3, pos: Vector3, color: Color, emissive := 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	if emissive > 0.0:
+		mat.emission_enabled = true
+		mat.emission = color
+		mat.emission_energy_multiplier = emissive
+	bm.material = mat
+	mi.mesh = bm
+	mi.position = pos
+	parent.add_child(mi)
+	return mi
+
+
+func _build_vm() -> void:
+	if vm_root and is_instance_valid(vm_root):
+		vm_root.queue_free()
+	vm_root = Node3D.new()
+	player.camera.add_child(vm_root)
+	vm_root.position = VM_OFFSET
+	var metal := Color(0.14, 0.15, 0.17)
+	var accent: Color = _weapon()["hand"]
+	match cur_weapon:
+		"wpn_pistol":
+			_vm_box(vm_root, Vector3(0.09, 0.13, 0.34), Vector3(0, 0, -0.1), metal)
+			_vm_box(vm_root, Vector3(0.07, 0.16, 0.09), Vector3(0, -0.14, 0.08), Color(0.2, 0.16, 0.12))
+			_vm_box(vm_root, Vector3(0.06, 0.06, 0.16), Vector3(0, 0.02, -0.32), accent)  # глушитель
+			_vm_box(vm_root, Vector3(0.022, 0.022, 0.02), Vector3(0, 0.09, -0.12), Color(1, 0.9, 0.4), 2.0)
+		"wpn_smg":
+			_vm_box(vm_root, Vector3(0.09, 0.15, 0.5), Vector3(0, 0, -0.15), metal)
+			_vm_box(vm_root, Vector3(0.06, 0.22, 0.09), Vector3(0, -0.18, -0.02), accent)  # удлинённый магазин
+			_vm_box(vm_root, Vector3(0.06, 0.09, 0.09), Vector3(0, 0.12, -0.12), Color(0.1, 0.1, 0.12))  # коллиматор
+			_vm_box(vm_root, Vector3(0.022, 0.022, 0.02), Vector3(0, 0.14, -0.15), Color(1, 0.3, 0.2), 2.0)
+			_vm_box(vm_root, Vector3(0.05, 0.12, 0.08), Vector3(0, -0.11, -0.26), Color(0.2, 0.16, 0.12))  # передняя рукоять
+			_vm_box(vm_root, Vector3(0.07, 0.1, 0.16), Vector3(0, 0.01, 0.24), metal)  # приклад
+		"wpn_shotgun":
+			_vm_box(vm_root, Vector3(0.1, 0.14, 0.62), Vector3(0, 0, -0.2), Color(0.3, 0.2, 0.12))
+			_vm_box(vm_root, Vector3(0.07, 0.07, 0.55), Vector3(0, 0.06, -0.25), accent)  # ствол
+			_vm_box(vm_root, Vector3(0.09, 0.09, 0.18), Vector3(0, -0.08, -0.2), metal)  # цевьё
+			_vm_box(vm_root, Vector3(0.08, 0.12, 0.1), Vector3(0, -0.1, 0.12), Color(0.2, 0.16, 0.12))
+			for i in 3:
+				_vm_box(vm_root, Vector3(0.03, 0.03, 0.08), Vector3(-0.06 + i * 0.06, 0.02, 0.16), Color(0.85, 0.6, 0.2))  # патроны на ленте
+		"wpn_sniper":
+			_vm_box(vm_root, Vector3(0.08, 0.13, 0.8), Vector3(0, 0, -0.2), metal)
+			_vm_box(vm_root, Vector3(0.05, 0.05, 0.42), Vector3(0, 0.02, -0.7), accent)  # длинный ствол
+			_vm_box(vm_root, Vector3(0.07, 0.09, 0.28), Vector3(0, 0.13, -0.05), Color(0.1, 0.1, 0.12))  # оптика
+			_vm_box(vm_root, Vector3(0.04, 0.04, 0.02), Vector3(0, 0.13, -0.18), Color(0.4, 0.9, 1.0), 2.0)  # линза
+			_vm_box(vm_root, Vector3(0.07, 0.16, 0.09), Vector3(0, -0.13, 0.1), Color(0.2, 0.16, 0.12))
+			_vm_box(vm_root, Vector3(0.05, 0.14, 0.05), Vector3(-0.08, -0.12, -0.45), metal)  # сошки
+			_vm_box(vm_root, Vector3(0.05, 0.14, 0.05), Vector3(0.08, -0.12, -0.45), metal)  # сошки
+
+
+func _update_viewmodel(delta: float) -> void:
+	if vm_root == null or not is_instance_valid(vm_root) or player == null:
+		return
+	var dyaw := wrapf(player.yaw - prev_yaw, -PI, PI)
+	var dpitch := player.pitch - prev_pitch
+	prev_yaw = player.yaw
+	prev_pitch = player.pitch
+	vm_sway = vm_sway.lerp(Vector2(clampf(-dyaw * 1.4, -0.06, 0.06), clampf(dpitch * 1.4, -0.05, 0.05)), minf(delta * 8.0, 1.0))
+	var move_bob := 0.0
+	if not player.dead:
+		var vel2 := Vector2(player.velocity.x, player.velocity.z).length()
+		move_bob = sin(Time.get_ticks_msec() / 90.0) * 0.008 * clampf(vel2 / 9.0, 0.0, 1.0)
+	bloom = maxf(bloom - delta * 0.09, 0.0)
+	recoil.x = lerpf(recoil.x, 0.0, minf(delta * 9.0, 1.0))
+	recoil.y = lerpf(recoil.y, 0.0, minf(delta * 9.0, 1.0))
+	var reload_dip := 0.22 if reload_t > 0.0 else 0.0
+	vm_root.position = VM_OFFSET + Vector3(vm_sway.x, vm_sway.y - reload_dip + move_bob, recoil.x)
+	vm_root.rotation.x = recoil.y + reload_dip * 1.8
+	vm_root.rotation.z = vm_sway.x * 2.0
+
+
+func _muzzle_flash() -> void:
+	if flash_light and is_instance_valid(flash_light):
+		flash_light.queue_free()
+	flash_light = OmniLight3D.new()
+	flash_light.light_color = Color(1.0, 0.8, 0.4)
+	flash_light.light_energy = 2.4
+	flash_light.omni_range = 4.0
+	player.camera.add_child(flash_light)
+	flash_light.position = VM_OFFSET + Vector3(0, 0.02, -0.8)
+	get_tree().create_timer(0.05).timeout.connect(flash_light.queue_free)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1124,14 +1232,15 @@ func _build_hud() -> void:
 	banner_label.modulate.a = 0.0
 	hud.add_child(banner_label)
 
-	var cross := Label.new()
-	cross.text = "+"
-	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	cross.add_theme_font_size_override("font_size", 30)
-	cross.add_theme_color_override("font_outline_color", Color.BLACK)
-	cross.add_theme_constant_override("outline_size", 6)
-	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hud.add_child(cross)
+	cross_l = Label.new()
+	cross_l.text = "+"
+	cross_l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	cross_l.add_theme_font_size_override("font_size", 30)
+	cross_l.add_theme_color_override("font_outline_color", Color.BLACK)
+	cross_l.add_theme_constant_override("outline_size", 6)
+	cross_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cross_l.pivot_offset = Vector2(10, 20)
+	hud.add_child(cross_l)
 
 	build_bar = HBoxContainer.new()
 	build_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
@@ -1171,6 +1280,8 @@ func _update_hud() -> void:
 	var w := _weapon()
 	var wtxt: String = "%s - перезарядка..." % w["name"] if reload_t > 0.0 else "%s %d/%d" % [w["name"], ammo, int(w["mag"])]
 	info_label.text = "Убийств: %d\n%s" % [kills, wtxt]
+	if cross_l:
+		cross_l.scale = Vector2.ONE * (1.0 + bloom * 10.0)
 	match state:
 		State.INTERMISSION:
 			wave_label.text = "Волна %d через %d с" % [wave + 1, int(ceil(countdown))]

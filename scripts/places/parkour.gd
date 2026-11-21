@@ -4,33 +4,156 @@ extends PlaceBase
 
 const FINISH_REWARD := 50
 const CARPET_ID := "carpet"
+const BOT_NICKS := [["ProRunner", 4.0, false], ["Гость_1337", 3.5, false], ["xX_SpeedXx", 4.5, true]]
+
+const CharModel := preload("res://scripts/char_model.gd")
 
 var cz := -6.0   # текущая позиция по Z (край последней платформы)
 var cy := 0.0    # текущая высота верхней грани
 var idx := 0
 var finished := false
 var carpet: Node3D
+var bots: Array = []
+var course_points: Array = []
+var fuel_fill: ColorRect
+var fuel_bg: ColorRect
+var chat_t := 7.0
+
+const BOT_PHRASES := ["кто быстрее до финиша?", "этот паркур не сложный", "красивый закат тут", "я нашёл секретную монету!", "го реванш!", "осторожно, красные блоки"]
+
+
+func _ready() -> void:
+	super()
+	_build_fuel_ui()
+	Anticheat.suspected.connect(_on_suspect)
+
+
+func _on_suspect(_nick: String, msg: String) -> void:
+	show_toast(msg)
+
+
+func _build_fuel_ui() -> void:
+	var ui := CanvasLayer.new()
+	ui.layer = 11
+	add_child(ui)
+	fuel_bg = ColorRect.new()
+	fuel_bg.color = Color(0, 0, 0, 0.5)
+	fuel_bg.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	fuel_bg.offset_left = 16
+	fuel_bg.offset_top = -58
+	fuel_bg.offset_right = 196
+	fuel_bg.offset_bottom = -48
+	fuel_bg.visible = false
+	ui.add_child(fuel_bg)
+	fuel_fill = ColorRect.new()
+	fuel_fill.color = Color(1.0, 0.6, 0.2)
+	fuel_fill.position = Vector2(2, 2)
+	fuel_fill.size = Vector2(176, 6)
+	fuel_bg.add_child(fuel_fill)
+
+
+func _process(delta: float) -> void:
+	if player == null or fuel_bg == null:
+		return
+	fuel_bg.visible = player.jetpack_enabled
+	if player.jetpack_enabled:
+		fuel_fill.size.x = 176.0 * player.jetpack_fuel / player.JETPACK_FUEL_MAX
+	# боты болтают в чате
+	chat_t -= delta
+	if chat_t <= 0.0:
+		chat_t = randf_range(9.0, 16.0)
+		if bots.size() > 0:
+			var b = bots.pick_random()
+			Game.add_chat(str(b.nick), BOT_PHRASES[randi() % BOT_PHRASES.size()], "bot")
 
 
 # ----- товары плейса (магазин, клавиша B) -----
 func shop_items() -> Array:
-	return [{
-		"id": CARPET_ID,
-		"name": "Ковёр-самолёт",
-		"price": 150,
-		"desc": "Летающий ковёр из сказки: F - сесть/слезть, WASD - полёт, Пробел - вверх, Shift - вниз.",
-		"color": Color(0.85, 0.25, 0.45),
-	}]
+	return [
+		{
+			"id": CARPET_ID,
+			"name": "Ковёр-самолёт",
+			"price": 150,
+			"desc": "Летающий ковёр из сказки: F - сесть/слезть, WASD - полёт, Пробел - вверх, Ctrl - вниз.",
+			"color": Color(0.85, 0.25, 0.45),
+		},
+		{
+			"id": "amulet_speed",
+			"name": "Амулет скорости",
+			"price": 200,
+			"desc": "Ходьба быстрее на 30% (навсегда).",
+			"color": Color(0.4, 0.8, 1.0),
+		},
+		{
+			"id": "amulet_jump",
+			"name": "Амулет прыгучести",
+			"price": 150,
+			"desc": "Прыжок выше на 30% (навсегда).",
+			"color": Color(0.4, 1.0, 0.6),
+		},
+		{
+			"id": "jetpack",
+			"name": "Джетпак",
+			"price": 500,
+			"desc": "Пробел в воздухе - тяга. Топливо (3 с) копится, когда стоишь на земле.",
+			"color": Color(0.9, 0.5, 0.2),
+		},
+	]
+
+
+func _apply_char_mods() -> void:
+	player.speed_mult = 1.3 if Game.has_item("amulet_speed") else 1.0
+	player.jump_mult = 1.3 if Game.has_item("amulet_jump") else 1.0
+	player.jetpack_enabled = Game.has_item("jetpack")
 
 
 func on_item_purchased(item: Dictionary) -> void:
-	if item["id"] == CARPET_ID:
-		show_toast("Жми F, чтобы сесть на ковёр!")
+	match str(item["id"]):
+		CARPET_ID:
+			show_toast("Жми F, чтобы сесть на ковёр!")
+		"jetpack":
+			_apply_char_mods()
+			show_toast("Джетпак: Пробел в воздухе - тяга!")
+		_:
+			_apply_char_mods()
+			show_toast("Амулет активен - он навсегда!")
 
 
 # ----- ковёр: включаем общую возможность полёта у игрока -----
 func _on_player_spawned() -> void:
 	player.flying_changed.connect(_on_flying_changed)
+	_apply_char_mods()
+	_spawn_bots()
+	Anticheat.watch(player, Game.username)
+	Anticheat.banned.connect(_on_anticheat_ban)
+
+
+func _on_anticheat_ban(nick: String, reason: String) -> void:
+	for b in bots.duplicate():
+		if is_instance_valid(b) and b.nick == nick:
+			_burst(b.global_position + Vector3(0, 1.2, 0), Color(0.8, 0.1, 0.1), 18, 6.0)
+			b.ban_vanish()
+			bots.erase(b)
+	show_toast("🚨 Античит: %s забанен (%s)" % [nick, reason])
+
+
+func _spawn_bots() -> void:
+	if course_points.is_empty():
+		return
+	for i in BOT_NICKS.size():
+		var conf: Array = BOT_NICKS[i]
+		var b := ParkourBot.new()
+		b.nick = str(conf[0])
+		b.base_speed = float(conf[1])
+		b.speed = float(conf[1])
+		b.is_cheater = bool(conf[2])
+		b.place = self
+		b.points = course_points
+		b.idx = (i * 4) % course_points.size()
+		b.position = course_points[b.idx]
+		add_child(b)
+		bots.append(b)
+		Anticheat.watch(b, b.nick)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -133,6 +256,7 @@ func stone(x: float, dy: float, size: float, gap: float, length := -1.0, color :
 	cz -= gap + length / 2.0
 	cy += dy
 	add_box(Vector3(x, cy - 0.5, cz), Vector3(size, 1.0, length), color)
+	course_points.append(Vector3(x, cy + 0.2, cz))
 	cz -= length / 2.0
 
 
@@ -165,5 +289,65 @@ func _on_finish(_p: Player) -> void:
 	if finished:
 		return
 	finished = true
-	Game.add_focls(FINISH_REWARD)
-	show_toast("Финиш! +%d Focls" % FINISH_REWARD)
+	show_toast("Финиш! Ты справился 🎉")
+
+
+# ---------- боты-«игроки» с лицами и никами ----------
+class ParkourBot extends Node3D:
+	var nick := ""
+	var base_speed := 4.0
+	var speed := 4.0
+	var is_cheater := false
+	var place
+	var points: Array = []
+	var idx := 1
+	var vis: Node3D
+	var hacked := false
+	var hack_t := 8.0
+	var banned_flag := false
+	var velocity := Vector3.ZERO
+	var bob_t := 0.0
+
+	func _ready() -> void:
+		add_to_group("bots")
+		vis = Node3D.new()
+		add_child(vis)
+		var color := Color.from_hsv(randf(), 0.45, 0.8)
+		place.CharModel.build(vis, color)
+		var nick_l := Label3D.new()
+		nick_l.text = nick + ("  [чит]" if is_cheater else "")
+		nick_l.position = Vector3(0, 2.35, 0)
+		nick_l.font_size = 32
+		nick_l.pixel_size = 0.01
+		nick_l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		nick_l.modulate = Color(1.0, 0.4, 0.35) if is_cheater else Color(0.95, 0.9, 0.78)
+		nick_l.outline_size = 10
+		add_child(nick_l)
+
+	func _physics_process(delta: float) -> void:
+		if banned_flag or points.is_empty():
+			return
+		# читер "запускает чит" через 8 секунд после спавна
+		if is_cheater and not hacked:
+			hack_t -= delta
+			if hack_t <= 0.0:
+				hacked = true
+				speed = base_speed * 10.0
+				place.show_toast("🚨 %s запустил SpeedHack!" % nick)
+				Game.add_chat(nick, "смотрите как я УМЕЮ!! тут не поймут))", "bot")
+		bob_t += delta * (2.0 + speed * 0.4)
+		vis.position.y = absf(sin(bob_t)) * 0.06
+		var target: Vector3 = points[idx]
+		var to: Vector3 = target - global_position
+		to.y = 0.0
+		if to.length() < 0.7:
+			idx = (idx + 1) % points.size()
+		else:
+			var dir := to.normalized()
+			velocity = Vector3(dir.x, 0, dir.z) * speed
+			global_position += velocity * delta
+			vis.rotation.y = lerp_angle(vis.rotation.y, atan2(-dir.x, -dir.z), 8.0 * delta)
+
+	func ban_vanish() -> void:
+		banned_flag = true
+		queue_free()

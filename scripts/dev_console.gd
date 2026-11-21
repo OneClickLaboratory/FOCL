@@ -5,6 +5,7 @@ var panel: Panel
 var log_label: RichTextLabel
 var input: LineEdit
 var fps_label: Label
+const Payouts := preload("res://scripts/payouts.gd")
 var history: Array[String] = []
 var hist_pos := 0
 
@@ -120,6 +121,18 @@ func run_command(text: String) -> void:
             _print("  focls <n>          - выдать себе Focls")
             _print("  give <id>          - выдать игровой товар (бесплатно)")
             _print("  items              - список товаров магазина")
+            _print("  players            - кто сейчас на площадке")
+            _print("  ban <ник>          - забанить игрока/бота")
+            _print("  unban              - снять бан с себя")
+            _print("  wear <id>          - надеть шмот из магазина")
+            _print("  friend <ник>       - добавить друга")
+            _print("  unfriend <ник>     - убрать друга")
+            _print("  cheat_speed        - СИМУЛЯЦИЯ SpeedHack (античит: предупреждения, потом бан)")
+            _print("  cheat_money        - СИМУЛЯЦИЯ накрутки Focls (античит среагирует)")
+            _print("  cheat_inject       - СИМУЛЯЦИЯ инъекции DLL (античит среагирует мгновенно)")
+            _print("  payouts            - заявки на вывод авторов студии (админ)")
+            _print("  payout_approve <id>- подтвердить вывод (админ)")
+            _print("  payout_withdraw <n>- подать заявку на вывод своего роялти")
             _print("  quit               - закрыть игру")
         "time":
             _cmd_time(parts)
@@ -149,6 +162,89 @@ func run_command(text: String) -> void:
                 _print("Товары не найдены - они регистрируются при входе в плейс.")
             for item in Game.item_catalog:
                 _print("  %s - %s, %d Focls%s" % [item["id"], item["name"], int(item["price"]), "  [куплено]" if Game.has_item(str(item["id"])) else ""])
+        "players":
+            _print("Игрок: %s (вы)" % Game.username)
+            var bots := get_tree().get_nodes_in_group("bots")
+            for b in bots:
+                _print("Игрок: %s%s" % [b.get("nick"), "  [читает!]" if b.get("hacked") else ""])
+            if bots.is_empty():
+                _print("Ботов нет - зайди в паркур.")
+        "ban":
+            if parts.size() > 1:
+                Anticheat.ban(parts[1], "Команда администратора")
+                _print("Бан выдан: %s" % parts[1])
+            else:
+                _print("[color=red]Использование: ban <ник>  (список: players)[/color]")
+        "unban":
+            Anticheat.unban_all_local()
+            _print("Бан снят с текущего игрока.")
+        "cheat_speed":
+            Anticheat.self_cheat_t = 2.0
+            _print("Симуляция SpeedHack на 2 с - античит должен сработать.")
+        "cheat_money":
+            Game.focls = 999999
+            Game.focls_changed.emit(Game.focls)
+            _print("Накручено 999999 Focls - античит должен сработать.")
+        "cheat_inject":
+            var rf := FileAccess.open("user://ac_report.json", FileAccess.WRITE)
+            rf.store_string(JSON.stringify({"type": "injection", "modules": ["evilhack.dll"], "at": "test"}))
+            rf.close()
+            _print("Симуляция инъекции DLL записана - античит сработает через 2 с.")
+        "wear":
+            if parts.size() > 1:
+                var item := Game.cos_def(parts[1])
+                if item.is_empty():
+                    _print("[color=red]Нет такого предмета шмота.[/color]")
+                elif Game.wear_cosmetic(str(item["slot"]), parts[1]):
+                    var p := get_tree().get_first_node_in_group("player")
+                    if p:
+                        p.rebuild_model()
+                    _print("Надето: %s" % item["name"])
+                else:
+                    _print("[color=red]Сначала купи это в магазине (меню).[/color]")
+            else:
+                _print("[color=red]Использование: wear <id>[/color]")
+        "friend":
+            if parts.size() > 1:
+                if Game.add_friend(parts[1]):
+                    _print("Друг добавлен: %s" % parts[1])
+                else:
+                    _print("[color=red]Не удалось (уже в списке / пустой ник).[/color]")
+            else:
+                _print("[color=red]Использование: friend <ник>[/color]")
+        "unfriend":
+            if parts.size() > 1:
+                Game.remove_friend(parts[1])
+                _print("Убран из друзей: %s" % parts[1])
+            else:
+                _print("[color=red]Использование: unfriend <ник>[/color]")
+        "payouts":
+            var bal := Payouts.balance(Game.username)
+            _print("Твой роялти-баланс: %d Focls (вывод от 100)" % bal)
+            var pend := Payouts.list_pending()
+            if pend.is_empty():
+                _print("Заявок на вывод нет.")
+            for w in pend:
+                _print("  %s: %s - %d Focls" % [w["wid"], w["author"], w["amount"]])
+            _print("Подтверждение: payout_approve <id>")
+        "payout_approve":
+            if parts.size() > 1:
+                var w := Payouts.approve(parts[1])
+                if w.is_empty():
+                    _print("[color=red]Заявка %s не найдена или уже обработана.[/color]" % parts[1])
+                else:
+                    _print("✔ Подтверждено: %s получит %d Focls при следующем входе." % [w["author"], w["amount"]])
+            else:
+                _print("[color=red]Использование: payout_approve <id> (список: payouts)[/color]")
+        "payout_withdraw":
+            if parts.size() > 1 and parts[1].is_valid_int():
+                var wid := Payouts.request_withdraw(Game.username, parts[1].to_int())
+                if wid != "":
+                    _print("Заявка %s принята (от 100 Focls, ждёт подтверждения админа)." % wid)
+                else:
+                    _print("[color=red]Минимум 100 Focls и не больше роялти-баланса.[/color]")
+            else:
+                _print("[color=red]Использование: payout_withdraw <сумма>[/color]")
         "quit":
             get_tree().quit()
         _:

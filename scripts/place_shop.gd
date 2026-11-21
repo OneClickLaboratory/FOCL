@@ -19,6 +19,12 @@ var confirm_balance: Label
 var confirm_error: Label
 var pay_btn: Button
 var pending: Dictionary = {}
+var confirm_open := false
+var attempts := 0
+var locked := false
+var pin_row: HBoxContainer
+var pin_input: LineEdit
+var pin_error: Label
 
 
 func _ready() -> void:
@@ -51,6 +57,7 @@ func set_open(value: bool) -> void:
     panel.visible = value
     Game.shop_open = value
     if value:
+        locked = false
         _hide_confirm()
         Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
         _refresh()
@@ -218,6 +225,23 @@ func _build_confirm() -> void:
     confirm_error.add_theme_color_override("font_color", Color(1, 0.45, 0.45))
     box.add_child(confirm_error)
 
+    # PIN покупок (защита от скриптов, двигающих курсор в момент оплаты)
+    pin_row = HBoxContainer.new()
+    pin_row.add_theme_constant_override("separation", 8)
+    box.add_child(pin_row)
+    var pin_l := Label.new()
+    pin_l.text = "PIN:"
+    pin_row.add_child(pin_l)
+    pin_input = LineEdit.new()
+    pin_input.secret = true
+    pin_input.placeholder_text = "PIN покупок (настройки меню)"
+    pin_input.custom_minimum_size = Vector2(180, 0)
+    pin_row.add_child(pin_input)
+    pin_error = Label.new()
+    pin_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    pin_error.add_theme_color_override("font_color", Color(1, 0.5, 0.5))
+    box.add_child(pin_error)
+
     box.add_child(HSeparator.new())
     var buttons := HBoxContainer.new()
     buttons.add_theme_constant_override("separation", 10)
@@ -238,6 +262,9 @@ func _build_confirm() -> void:
 
 
 func _ask_confirm(item: Dictionary) -> void:
+    if locked:
+        place.show_toast("Покупки заблокированы: 3 неверных PIN. Переоткрой магазин.")
+        return
     pending = item
     var price: int = item["price"]
     var enough := Game.focls >= price
@@ -248,21 +275,47 @@ func _ask_confirm(item: Dictionary) -> void:
     pay_btn.disabled = not enough
     confirm_error.visible = not enough
     if not enough:
-        confirm_error.text = "Не хватает %d Focls - заработай их в этом плейсе!" % (price - Game.focls)
+        confirm_error.text = "Не хватает %d Focls - пополни баланс (Донат в меню)." % (price - Game.focls)
+    # безопасная оплата: заморозка всех скриптов игры + курсор всегда виден
+    confirm_open = true
+    attempts = 0
+    Game.payment_open = true
+    Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+    pin_row.visible = Game.pin_hash != ""
+    pin_input.text = ""
+    pin_error.text = ""
     confirm_panel.visible = true
 
 
 func _hide_confirm() -> void:
     confirm_panel.visible = false
+    confirm_open = false
+    Game.payment_open = false
     pending = {}
 
 
 func _on_pay() -> void:
     if pending.is_empty():
         return
+    # PIN-подтверждение (если установлен в настройках)
+    if Game.pin_hash != "":
+        if Anticheat.hash_pin(pin_input.text) != Game.pin_hash:
+            attempts += 1
+            pin_error.text = "Неверный PIN (%d/3) - покупки заблокированы" % attempts
+            if attempts >= 3:
+                locked = true
+                _hide_confirm()
+                place.show_toast("3 неверных PIN - покупки заблокированы до переоткрытия магазина")
+            return
     if Game.buy_item(str(pending["id"])):
         _hide_confirm()
         _refresh()
+
+
+func _process(_delta: float) -> void:
+    # во время оплаты ни один скрипт не может спрятать или двинуть курсор
+    if confirm_open:
+        Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func _on_focls_changed(v: int) -> void:

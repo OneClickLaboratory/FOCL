@@ -6,6 +6,8 @@ extends Node3D
 const PauseMenu := preload("res://scripts/pause_menu.gd")
 const PlaceShop := preload("res://scripts/place_shop.gd")
 const ItemPickupScript := preload("res://scripts/item_pickup.gd")
+const TouchUI := preload("res://scripts/touch_ui.gd")
+const ChatUI := preload("res://scripts/chat.gd")
 
 var player: Player
 var sun: DirectionalLight3D
@@ -17,15 +19,16 @@ var shop  # PlaceShop; тип не указан - создаётся в _setup_u
 var hud: CanvasLayer
 var hotbar: HBoxContainer
 var hotbar_slots: Array = []
-var focls_label: Label
+
 var hint_label: Label
 var toast_label: Label
 var toast_tween: Tween
 
 
 func _ready() -> void:
-    for p in Game.PLACES:
-        if p["scene"] == scene_file_path:
+    for p in Game.all_places():
+        # кастомные игры получают id через go_to_place (сцена у них общая)
+        if not p.get("custom", false) and p["scene"] == scene_file_path:
             Game.current_place_id = str(p["id"])
     for item in shop_items():
         Game.define_item(item)
@@ -114,20 +117,6 @@ func _setup_ui() -> void:
     hud.layer = 10
     add_child(hud)
 
-    focls_label = Label.new()
-    focls_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-    focls_label.offset_right = -16
-    focls_label.offset_top = 10
-    focls_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-    focls_label.add_theme_font_size_override("font_size", 22)
-    focls_label.add_theme_color_override("font_color", Color(1, 0.82, 0.25))
-    focls_label.add_theme_color_override("font_outline_color", Color.BLACK)
-    focls_label.add_theme_constant_override("outline_size", 5)
-    focls_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    hud.add_child(focls_label)
-    Game.focls_changed.connect(_on_focls_changed)
-    _on_focls_changed(Game.focls)
-
     hint_label = Label.new()
     hint_label.text = _hint_text()
     hint_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
@@ -160,10 +149,12 @@ func _setup_ui() -> void:
     player.drop_requested.connect(_on_drop_requested)
     if player.inventory_enabled:
         _build_hotbar()
-
-
-func _on_focls_changed(v: int) -> void:
-    focls_label.text = "%d Focls" % v
+    # мобильное управление (Android/iOS); FOCL_TOUCH=1 - показать и на ПК
+    if DisplayServer.is_touchscreen_available() or OS.get_environment("FOCL_TOUCH") == "1":
+        var touch := TouchUI.new()
+        touch.player = player
+        add_child(touch)
+    add_child(ChatUI.new())
 
 
 func _hint_text() -> String:
@@ -292,6 +283,39 @@ func _on_drop_requested(id: String, count: int) -> void:
     var fwd := -player.model.global_basis.z
     var p = add_pickup(player.global_position + fwd * 1.8 + Vector3(0, 0.9, 0), id, count)
     p.grace_t = 1.2
+
+
+## Одноразовый всплеск частиц: кровь, искры, взрывы.
+func _burst(pos: Vector3, color: Color, amount := 10, speed := 4.0) -> void:
+    var p := CPUParticles3D.new()
+    p.one_shot = true
+    p.amount = amount
+    p.lifetime = 0.55
+    p.explosiveness = 1.0
+    p.direction = Vector3.UP
+    p.spread = 75.0
+    p.initial_velocity_min = speed * 0.4
+    p.initial_velocity_max = speed
+    p.gravity = Vector3(0, -14, 0)
+    p.scale_amount_min = 0.5
+    p.scale_amount_max = 1.0
+    var m := SphereMesh.new()
+    m.radius = 0.07
+    m.height = 0.14
+    m.radial_segments = 6
+    m.rings = 3
+    var mat := StandardMaterial3D.new()
+    mat.albedo_color = color
+    mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    mat.emission_enabled = true
+    mat.emission = color
+    mat.emission_energy_multiplier = 1.2
+    m.material = mat
+    p.mesh = m
+    add_child(p)
+    p.position = pos
+    p.emitting = true
+    get_tree().create_timer(1.2).timeout.connect(p.queue_free)
 
 
 ## Хотбар строится автоматически, если у игрока включён inventory_enabled.

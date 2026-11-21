@@ -1,6 +1,7 @@
 extends CanvasLayer
-## Меню по Esc: фиксированный размер, полупрозрачное. Список игроков, Reset, Выйти.
+## Меню по Esc: фиксированный размер, стиль платформы. Игроки, Reset, Выйти.
 
+const UITheme := preload("res://scripts/ui_theme.gd")
 const SIZE := Vector2(420, 520)
 
 var panel: Panel
@@ -17,12 +18,7 @@ func _ready() -> void:
     panel.offset_top = -SIZE.y / 2.0
     panel.offset_bottom = SIZE.y / 2.0
     panel.clip_contents = true
-    var sb := StyleBoxFlat.new()
-    sb.bg_color = Color(0.08, 0.09, 0.12, 0.78)
-    sb.set_corner_radius_all(12)
-    sb.border_color = Color(1, 1, 1, 0.15)
-    sb.set_border_width_all(1)
-    panel.add_theme_stylebox_override("panel", sb)
+    panel.add_theme_stylebox_override("panel", UITheme.panel())
     add_child(panel)
 
     var margin := MarginContainer.new()
@@ -38,7 +34,7 @@ func _ready() -> void:
     var title := Label.new()
     title.text = "Меню"
     title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-    title.add_theme_font_size_override("font_size", 26)
+    UITheme.title(title)
     box.add_child(title)
     box.add_child(HSeparator.new())
 
@@ -55,14 +51,16 @@ func _ready() -> void:
 
     var reset_btn := Button.new()
     reset_btn.text = "Reset (убить персонажа)"
-    reset_btn.custom_minimum_size.y = 42
+    reset_btn.custom_minimum_size.y = 44
     reset_btn.pressed.connect(_on_reset)
+    UITheme.dark_button(reset_btn)
     box.add_child(reset_btn)
 
     var leave_btn := Button.new()
     leave_btn.text = "Выйти из плейса"
-    leave_btn.custom_minimum_size.y = 42
+    leave_btn.custom_minimum_size.y = 44
     leave_btn.pressed.connect(_on_leave)
+    UITheme.gold_button(leave_btn)
     box.add_child(leave_btn)
 
     panel.visible = false
@@ -72,7 +70,7 @@ func _input(event: InputEvent) -> void:
     var k := event as InputEventKey
     if k == null or not k.pressed or k.echo or k.keycode != KEY_ESCAPE:
         return
-    if Game.console_open or Game.shop_open or Game.dialog_open:
+    if Game.console_open or Game.shop_open or Game.dialog_open or Game.payment_open:
         return  # Esc закроет консоль, магазин или диалог игры
     set_open(not panel.visible)
     get_viewport().set_input_as_handled()
