@@ -8,6 +8,7 @@ const PlaceShop := preload("res://scripts/place_shop.gd")
 const ItemPickupScript := preload("res://scripts/item_pickup.gd")
 const TouchUI := preload("res://scripts/touch_ui.gd")
 const ChatUI := preload("res://scripts/chat.gd")
+const AdminPanel := preload("res://scripts/admin_panel.gd")
 
 var player: Player
 var sun: DirectionalLight3D
@@ -149,16 +150,26 @@ func _setup_ui() -> void:
     player.drop_requested.connect(_on_drop_requested)
     if player.inventory_enabled:
         _build_hotbar()
-    # мобильное управление (Android/iOS); FOCL_TOUCH=1 - показать и на ПК
-    if DisplayServer.is_touchscreen_available() or OS.get_environment("FOCL_TOUCH") == "1":
+    # тач-интерфейс только для сенсорных устройств (Android/iOS);
+    # FOCL_TOUCH=1 - превью на ПК; на ПК/геймпаде тач не показываем
+    if Game.input_device == "touch" or OS.get_environment("FOCL_TOUCH") == "1":
         var touch := TouchUI.new()
         touch.player = player
         add_child(touch)
+    if Game.is_admin:
+        add_child(AdminPanel.new())
     add_child(ChatUI.new())
 
 
 func _hint_text() -> String:
-    var t := "WASD - ходьба   Пробел - прыжок   ПКМ - камера   Колесо - зум   Esc - меню   ` - консоль"
+    var t := ""
+    match Game.input_device:
+        "touch":
+            t = "Джойстик - движение   Свайп - камера   Кнопки справа - действия"
+        "gamepad":
+            t = "Левый стик - движение   Правый стик - камера   A - прыжок   RT - стрелять   X/Y/B - кнопки"
+        _:
+            t = "WASD - ходьба   Пробел - прыжок   ПКМ/Shift - камера   Колесо - зум   Esc - меню   ` - консоль"
     if not shop_items().is_empty():
         t += "   B - магазин"
     if player.inventory_enabled:

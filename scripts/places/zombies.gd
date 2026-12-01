@@ -757,8 +757,8 @@ func _tick_weapons(delta: float) -> void:
 			ammo = int(_weapon()["mag"])
 		return
 	if state != State.OVER and not player.dead and not Game.is_ui_blocked() \
-			and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not build_open \
-			and not player.hammer_active:
+			and (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Game.pad_fire) \
+			and not build_open and not player.hammer_active:
 		_try_shoot()
 
 

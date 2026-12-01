@@ -52,6 +52,9 @@ var jetpack_enabled := false
 var jetpack_fuel := JETPACK_FUEL_MAX
 # Принудительный вид от первого лица (например, шутер в плейсе).
 var force_first_person := false
+# Админ-фичи: невесомость и множитель скорости полёта
+var gravity_zero := false
+var fly_speed_mult := 1.0
 
 # Мобильное управление: джойстик (TouchUI) пишет сюда движение,
 # свайп камеры - через apply_look(). Клавиатура работает параллельно.
@@ -61,6 +64,25 @@ var touch_move := Vector2.ZERO
 var hammer_active := false
 var hammer_cd := 0.0
 var hammer_model: Node3D
+
+# Паркур-навыки (платформа): двойной прыжок, wall-run/jump, подкат, присед,
+# урон от падения. Креатор настраивает: max_jumps, hurt от падения автоматич.
+var max_jumps := 1
+var jumps_used := 0
+var wall_slide := false
+var wall_normal := Vector3.ZERO
+var fall_peak := 0.0
+var sliding := false
+var slide_t := 0.0
+var crouching := false
+var slippery := false
+var col_shape: CollisionShape3D
+var space_prev := false
+
+# Геймпад (Xbox/PlayStation): стики и кнопки читаются напрямую.
+var pad_move := Vector2.ZERO
+var joy_prev: Dictionary = {}
+var pad_fire := false
 
 var parts: Dictionary
 
@@ -89,6 +111,7 @@ func _ready() -> void:
     col.shape = cap
     col.position.y = 1.0
     add_child(col)
+    col_shape = col
     _build_model()
     _build_camera()
 
@@ -412,24 +435,41 @@ func _physics_process(delta: float) -> void:
         Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
     dash_cd = maxf(dash_cd - delta, 0.0)
     hammer_cd = maxf(hammer_cd - delta, 0.0)
+    _gamepad(delta)
 
     if flying:
         var up := 0.0
         if not dead and not blocked:
             up = float(_key(KEY_SPACE)) - float(_key(KEY_CTRL))
-        velocity.y = move_toward(velocity.y, up * FLY_SPEED, ACCEL * delta)
+        velocity.y = move_toward(velocity.y, up * FLY_SPEED * fly_speed_mult, ACCEL * delta)
         fly_time += delta
         model.position.y = sin(fly_time * 2.5) * 0.04  # лёгкое парение
     elif not is_on_floor():
-        velocity.y -= GRAVITY * delta
+        velocity.y -= GRAVITY * delta * (0.0 if gravity_zero else 1.0)
+
+    # прыжок: край кнопки + двойной прыжок + прыжок от стены
+    var space_now: bool = (_key(KEY_SPACE) or _joy_btn(JOY_BUTTON_A)) and not blocked
+    var space_edge: bool = space_now and not space_prev
+    space_prev = space_now
+    if not flying and not dead and not blocked and not sliding:
+        if is_on_floor():
+            jumps_used = 0
+            if space_edge:
+                velocity.y = JUMP_VELOCITY * jump_mult
+                jumps_used = 1
+        elif wall_slide:
+            if space_edge:  # прыжок от стены
+                velocity = wall_normal * 7.0 + Vector3(0, JUMP_VELOCITY * jump_mult * 0.95, 0)
+                jumps_used = max_jumps
+        elif space_edge and jumps_used < max_jumps:
+            velocity.y = JUMP_VELOCITY * jump_mult * 0.92
+            jumps_used += 1
 
     var input_dir := Vector2.ZERO
     if not dead and not blocked:
         input_dir.x = float(_key(KEY_D) or _key(KEY_RIGHT)) - float(_key(KEY_A) or _key(KEY_LEFT))
         input_dir.y = float(_key(KEY_S) or _key(KEY_DOWN)) - float(_key(KEY_W) or _key(KEY_UP))
-        input_dir += touch_move
-        if not flying and _key(KEY_SPACE) and is_on_floor():
-            velocity.y = JUMP_VELOCITY * jump_mult
+        input_dir += touch_move + pad_move
         # джетпак: держи Пробел в воздухе
         if jetpack_enabled and _key(KEY_SPACE) and not is_on_floor() and jetpack_fuel > 0.0 and not dead:
             velocity.y = minf(velocity.y + 30.0 * delta, 7.5)
@@ -441,11 +481,21 @@ func _physics_process(delta: float) -> void:
     if input_dir != Vector2.ZERO:
         dir = (Basis(Vector3.UP, yaw) * Vector3(input_dir.x, 0, input_dir.y)).normalized()
         last_move_dir = dir
-    var speed := (FLY_SPEED if flying else SPEED) * speed_mult
-    velocity.x = move_toward(velocity.x, dir.x * speed, ACCEL * delta)
-    velocity.z = move_toward(velocity.z, dir.z * speed, ACCEL * delta)
+    var speed := (FLY_SPEED * fly_speed_mult if flying else SPEED) * speed_mult * (0.45 if crouching else 1.0)
+    if sliding:
+        # подкат катится по инерции и тормозит
+        velocity.x = move_toward(velocity.x, 0.0, 7.0 * delta)
+        velocity.z = move_toward(velocity.z, 0.0, 7.0 * delta)
+        slide_t -= delta
+        if slide_t <= 0.0 or Vector2(velocity.x, velocity.z).length() < 2.0 or not is_on_floor():
+            sliding = false
+    else:
+        var accel := 14.0 if slippery else ACCEL
+        velocity.x = move_toward(velocity.x, dir.x * speed, accel * delta)
+        velocity.z = move_toward(velocity.z, dir.z * speed, accel * delta)
     move_and_slide()
 
+    _parkour(delta)
     _animate(delta, dir)
     _update_camera()
 
@@ -455,6 +505,136 @@ func _physics_process(delta: float) -> void:
 
 func _key(code: Key) -> bool:
     return Input.is_physical_key_pressed(code)
+
+
+# ---------- паркур-навыки: wall-run, подкат/присед, урон от падения ----------
+func _parkour(delta: float) -> void:
+    # скольжение/бег по стене: рядом стена, в воздухе, падаем или бежим вперёд
+    var was_wall := wall_slide
+    wall_slide = false
+    if not flying and not is_on_floor() and not dead and not sliding:
+        var right := Basis(Vector3.UP, yaw) * Vector3.RIGHT
+        var up := global_position + Vector3(0, 1.2, 0)
+        for side in [1.0, -1.0]:
+            var q := PhysicsRayQueryParameters3D.create(up, up + right * side * 0.75)
+            q.exclude = [get_rid()]
+            var hit := get_world_3d().direct_space_state.intersect_ray(q)
+            if hit:
+                wall_slide = true
+                wall_normal = hit["normal"]
+                velocity.y = maxf(velocity.y, -1.8)  # замедленное скольжение
+                break
+    if wall_slide:
+        fall_peak = global_position.y  # стена спасает от урона падения
+    elif was_wall and not wall_slide:
+        fall_peak = global_position.y
+
+    # подкат (Ctrl в движении) и присед (Ctrl на месте)
+    var ctrl_now := _key(KEY_CTRL) and not flying and is_on_floor() and not dead and not Game.is_ui_blocked()
+    if ctrl_now and not sliding and not crouching:
+        if Vector2(velocity.x, velocity.z).length() > 4.0:
+            sliding = true
+            slide_t = 0.65
+            var d2 := last_move_dir
+            velocity.x += d2.x * 10.0
+            velocity.z += d2.z * 10.0
+        else:
+            crouching = true
+    if not ctrl_now:
+        sliding = false
+        crouching = false
+    if sliding and not is_on_floor():
+        sliding = false
+    _set_crouch(crouching or sliding)
+
+    # урон от падения: высшая точка полёта vs точка приземления
+    if is_on_floor() or flying or wall_slide:
+        if not is_on_floor():
+            fall_peak = global_position.y
+        else:
+            if falling:
+                var drop := fall_peak - global_position.y
+                if drop > 4.0 and not dead:
+                    hurt(minf((drop - 4.0) * 9.0, 100.0))
+            falling = false
+            fall_peak = global_position.y
+    else:
+        if not falling:
+            falling = true
+            fall_peak = global_position.y
+        fall_peak = maxf(fall_peak, global_position.y)
+
+
+var falling := false
+
+
+## Присед/подкат уменьшают коллизию, чтобы пролезать под препятствиями.
+func _set_crouch(on: bool) -> void:
+    var cap: CapsuleShape3D = col_shape.shape
+    var target := 1.1 if on else 2.0
+    if absf(cap.height - target) > 0.05:
+        cap.height = target
+        col_shape.position.y = target / 2.0
+
+
+## Проверка стены сбоку для wall-run.
+func _wall_ray() -> Dictionary:
+    var right := Basis(Vector3.UP, yaw) * Vector3.RIGHT
+    var up := global_position + Vector3(0, 1.2, 0)
+    for side in [1.0, -1.0]:
+        var q := PhysicsRayQueryParameters3D.create(up, up + right * side * 0.75)
+        q.exclude = [get_rid()]
+        var hit := get_world_3d().direct_space_state.intersect_ray(q)
+        if hit:
+            return hit
+    return {}
+
+
+# ---------- геймпад (Xbox/PlayStation) ----------
+func _joy_btn(btn: int) -> bool:
+    return Input.get_connected_joypads().size() > 0 and Input.is_joy_button_pressed(0, btn)
+
+
+## Края кнопок геймпада синтезируют те же события, что клавиатура/тач:
+## игры и платформа работают без изменений (изоляция ввода).
+func _gamepad(delta: float) -> void:
+    if Input.get_connected_joypads().size() == 0:
+        pad_move = Vector2.ZERO
+        Game.pad_fire = false
+        return
+    var lx := Input.get_joy_axis(0, JOY_AXIS_LEFT_X)
+    var ly := Input.get_joy_axis(0, JOY_AXIS_LEFT_Y)
+    pad_move = Vector2(lx, ly) if Vector2(lx, ly).length() > 0.2 else Vector2.ZERO
+    var rx := Input.get_joy_axis(0, JOY_AXIS_RIGHT_X)
+    var ry := Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
+    if Vector2(rx, ry).length() > 0.25:
+        yaw -= rx * 2.6 * delta
+        pitch = clampf(pitch - ry * 2.0 * delta, -1.3, 0.6)
+    Game.pad_fire = Input.get_joy_axis(0, JOY_AXIS_TRIGGER_RIGHT) > 0.4
+
+    var edges := [
+        [JOY_BUTTON_X, KEY_E], [JOY_BUTTON_B, KEY_V], [JOY_BUTTON_Y, KEY_R],
+        [JOY_BUTTON_RIGHT_SHOULDER, KEY_F], [JOY_BUTTON_LEFT_SHOULDER, KEY_SHIFT],
+        [JOY_BUTTON_START, KEY_ESCAPE], [JOY_BUTTON_BACK, KEY_ENTER],
+        [JOY_BUTTON_DPAD_UP, KEY_1], [JOY_BUTTON_DPAD_LEFT, KEY_2],
+        [JOY_BUTTON_DPAD_RIGHT, KEY_3], [JOY_BUTTON_DPAD_DOWN, KEY_4],
+        [JOY_BUTTON_LEFT_STICK, KEY_Q], [JOY_BUTTON_RIGHT_STICK, KEY_P],
+    ]
+    for e in edges:
+        var now := _joy_btn(e[0])
+        var was: bool = joy_prev.get(e[0], false)
+        if now and not was:
+            Input.parse_input_event(_ev_key(e[1], true))
+            Input.parse_input_event(_ev_key(e[1], false))
+        joy_prev[e[0]] = now
+
+
+func _ev_key(code: Key, pressed: bool) -> InputEventKey:
+    var ev := InputEventKey.new()
+    ev.physical_keycode = code
+    ev.keycode = code
+    ev.pressed = pressed
+    return ev
 
 
 func _animate(delta: float, dir: Vector3) -> void:

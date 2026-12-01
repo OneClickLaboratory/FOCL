@@ -172,10 +172,35 @@ var dialog_open := false
 var chat_open := false
 var payment_open := false
 var pin_hash := ""
+var admin_open := false
+
+# Откуда играет игрок: keyboard / touch / gamepad (определяется автоматически)
+var input_device := "keyboard"
+var pad_fire := false
 
 
 func is_ui_blocked() -> bool:
-	return console_open or pause_open or shop_open or dialog_open or chat_open or payment_open
+	return console_open or pause_open or shop_open or dialog_open or chat_open or payment_open or admin_open
+
+
+func _update_input_device() -> void:
+	var old := input_device
+	if DisplayServer.is_touchscreen_available():
+		input_device = "touch"
+	elif Input.get_connected_joypads().size() > 0:
+		input_device = "gamepad"
+	else:
+		input_device = "keyboard"
+	if old != input_device:
+		print("[Input] устройство: ", input_device)
+
+
+func _ready() -> void:
+	_update_input_device()
+	Input.joy_connection_changed.connect(func(_i, conn):
+		_update_input_device()
+		add_chat("⚙ Система", ("Геймпад подключён: " + str(conn.name)) if conn.connected else "Геймпад отключён", "system"))
+	refresh_server_games()
 
 
 # ---------- профиль ----------

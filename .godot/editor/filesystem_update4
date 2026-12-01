@@ -1,5 +1,4 @@
-res://scripts/place_base.gd
 res://scripts/places/zombies.gd
-res://scripts/places/casino.gd
-res://scripts/place_shop.gd
+res://scripts/place_base.gd
 res://scripts/player.gd
+res://scripts/places/parkour.gd
